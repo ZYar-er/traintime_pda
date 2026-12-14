@@ -644,7 +644,11 @@ class _ContentClassTablePageState extends State<ContentClassTablePage> {
         title: Text(context.t.classtable.pageTitle),
         leading: BackButton(onPressed: () => Navigator.of(context).pop()),
         actions: [
-          ClassTableStatusHint(loadingSources: state.loadingSources),
+          ListenableBuilder(
+            listenable: state.statusNotifier,
+            builder: (context, _) =>
+                ClassTableStatusHint(loadingSources: state.loadingSources),
+          ),
           const ClassTableErrorButton(),
 
           /// While collapsed, the week number is all that is left of the bar.

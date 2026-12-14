@@ -56,12 +56,14 @@ class ClassTableStatusHint extends StatelessWidget {
         width: _iconSize,
         height: _iconSize,
         child: Center(
-          child: SizedBox(
-            width: _spinnerSize,
-            height: _spinnerSize,
-            child: CircularProgressIndicator(
-              strokeWidth: _spinnerStroke,
-              color: color,
+          child: RepaintBoundary(
+            child: SizedBox(
+              width: _spinnerSize,
+              height: _spinnerSize,
+              child: CircularProgressIndicator(
+                strokeWidth: _spinnerStroke,
+                color: color,
+              ),
             ),
           ),
         ),

@@ -23,6 +23,9 @@ class ClassTableTimeColumnLayout {
     required this.breakStyle,
   });
 
+  static Object? _lastCacheKey;
+  static ClassTableTimeColumnLayout? _lastLayout;
+
   factory ClassTableTimeColumnLayout.of(BuildContext context) {
     final defaults = DefaultTextStyle.of(context);
     final baseStyle = defaults.style.copyWith(
@@ -31,12 +34,28 @@ class ClassTableTimeColumnLayout {
           ? FontWeight.bold
           : defaults.style.fontWeight,
     );
-    final timeStyle = baseStyle.copyWith(fontSize: 8);
-    final periodStyle = baseStyle.copyWith(fontSize: 14);
-    final breakStyle = baseStyle.copyWith(fontSize: 12);
     final textScaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
     final locale = Localizations.localeOf(context);
+    final noonBreak = context.t.resolveKey('classtable.noon_break');
+    final supperBreak = context.t.resolveKey('classtable.supper_break');
+
+    final Object cacheKey = (
+      baseStyle,
+      textScaler,
+      direction,
+      locale,
+      defaults.textHeightBehavior,
+      noonBreak,
+      supperBreak,
+    );
+    if (_lastCacheKey == cacheKey && _lastLayout != null) {
+      return _lastLayout!;
+    }
+
+    final timeStyle = baseStyle.copyWith(fontSize: 8);
+    final periodStyle = baseStyle.copyWith(fontSize: 14);
+    final breakStyle = baseStyle.copyWith(fontSize: 12);
 
     Size measure(String text, TextStyle style, {double? maxWidth}) {
       final painter = TextPainter(
@@ -72,21 +91,20 @@ class ClassTableTimeColumnLayout {
       (timeHeight * 2 + periodHeight + 6) / 5,
     );
     // Break labels may wrap in some languages and occupy three blocks.
-    for (final key in ['classtable.noon_break', 'classtable.supper_break']) {
-      final size = measure(
-        context.t.resolveKey(key),
-        breakStyle,
-        maxWidth: width,
-      );
+    for (final label in [noonBreak, supperBreak]) {
+      final size = measure(label, breakStyle, maxWidth: width);
       minimumBlockHeight = math.max(minimumBlockHeight, (size.height + 4) / 3);
     }
 
-    return ClassTableTimeColumnLayout._(
+    final layout = ClassTableTimeColumnLayout._(
       width: width,
       minimumBlockHeight: minimumBlockHeight,
       timeStyle: timeStyle,
       periodStyle: periodStyle,
       breakStyle: breakStyle,
     );
+    _lastCacheKey = cacheKey;
+    _lastLayout = layout;
+    return layout;
   }
 }

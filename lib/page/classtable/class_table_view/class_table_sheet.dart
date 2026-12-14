@@ -76,6 +76,11 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
   /// reservation is what keeps the grid aligned under the row at rest.
   final GlobalKey _dateRowKey = GlobalKey();
   double _dateRowHeight = 0;
+  double _lastEffectiveDateRowHeight = 0;
+
+  bool _allowImplicitScrolling = false;
+  bool _enableImplicitScheduled = false;
+  Animation<double>? _routeAnimation;
 
   double get _timeIndicatorTopClearance {
     /// Reserve for the largest indicator (with its mini clock label) in either mode. Keeping this
@@ -86,7 +91,54 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _bindRouteAnimation();
+  }
+
+  void _bindRouteAnimation() {
+    if (_allowImplicitScrolling) return;
+    final Animation<double>? nextAnimation = ModalRoute.of(context)?.animation;
+    if (identical(_routeAnimation, nextAnimation)) {
+      if (nextAnimation == null || nextAnimation.isCompleted) {
+        _scheduleEnableImplicitScrolling();
+      }
+      return;
+    }
+    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _routeAnimation = nextAnimation;
+    if (nextAnimation == null || nextAnimation.isCompleted) {
+      _routeAnimation = null;
+      _scheduleEnableImplicitScrolling();
+    } else {
+      nextAnimation.addStatusListener(_onRouteAnimationStatus);
+    }
+  }
+
+  void _onRouteAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed) {
+      _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
+      _routeAnimation = null;
+      _scheduleEnableImplicitScrolling();
+    }
+  }
+
+  void _scheduleEnableImplicitScrolling() {
+    if (_allowImplicitScrolling || _enableImplicitScheduled) return;
+    _enableImplicitScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _enableImplicitScheduled = false;
+      if (!mounted || _allowImplicitScrolling) return;
+      setState(() {
+        _allowImplicitScrolling = true;
+      });
+    });
+  }
+
+  @override
   void dispose() {
+    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
+    _routeAnimation = null;
     _verticalControl.dispose();
     super.dispose();
   }
@@ -102,10 +154,11 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
       WidgetsBinding.instance.addPostFrameCallback(_measureDateRow);
       return;
     }
-    if ((height - _dateRowHeight).abs() > 0.5) {
-      setState(() {
-        _dateRowHeight = height;
-      });
+    final bool needsRebuild =
+        (height - _lastEffectiveDateRowHeight).abs() > 0.5;
+    _dateRowHeight = height;
+    if (needsRebuild) {
+      setState(() {});
     }
   }
 
@@ -118,8 +171,13 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
 
   @override
   Widget build(BuildContext context) {
-    /// The date row must be laid out once before its height is known; the sheet then reserves
-    /// exactly that much room so the grid still starts right below it at rest.
+    /// Estimate the date row height on frame 1 so the grid starts at the right offset immediately
+    /// without waiting for a post-frame relayout; once laid out, [_measureDateRow] locks in the
+    /// exact measured height and only triggers a rebuild if it differed.
+    final double effectiveDateRowHeight = _dateRowHeight > 0
+        ? _dateRowHeight
+        : ClassTableDateRow.estimateHeight(context);
+    _lastEffectiveDateRowHeight = effectiveDateRowHeight;
     if (_dateRowHeight == 0) {
       WidgetsBinding.instance.addPostFrameCallback(_measureDateRow);
     }
@@ -127,7 +185,8 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final double timeIndicatorTopClearance = _timeIndicatorTopClearance;
-        final double topGap = _dateRowHeight + timeIndicatorTopClearance;
+        final double topGap =
+            effectiveDateRowHeight + timeIndicatorTopClearance;
         final double available = widget.enableVerticalScrolling
             ? constraints.maxHeight -
                   topGap -
@@ -260,7 +319,8 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
           /// the scrolling. Confining it to the box it was given is what used to hide the last
           /// periods of the settings preview.
           return SizedBox(
-            height: _dateRowHeight + timeIndicatorTopClearance + gridHeight,
+            height:
+                effectiveDateRowHeight + timeIndicatorTopClearance + gridHeight,
             child: content,
           );
         }
@@ -304,6 +364,7 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
         // createBallisticSimulation.
         pageSnapping: false,
         physics: _pagePhysics,
+        allowImplicitScrolling: _allowImplicitScrolling,
         onPageChanged: widget.onPageChanged,
         itemCount: widget.semesterLength,
         itemBuilder: (context, index) => ClassTableView(
