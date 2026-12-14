@@ -53,6 +53,10 @@ class ClasstableWidgetState with ChangeNotifier {
   /// Notifies only when the visible week changes (tap or swipe), not on every data change.
   final ValueNotifier<int> weekNavigationNotifier = ValueNotifier<int>(0);
 
+  /// Notifies when loading or error status changes without altering the timetable grid data,
+  /// so status indicators update without rebuilding all week pages and cards.
+  final ValueNotifier<int> statusNotifier = ValueNotifier<int>(0);
+
   /// The clock, straight from the source: the time indicator and the finished-card styling follow
   /// it without the data snapshot being rebuilt once a minute.
   ValueListenable<DateTime> get now => _source.now;
@@ -67,13 +71,35 @@ class ClasstableWidgetState with ChangeNotifier {
     );
     _source.dispose();
     weekNavigationNotifier.dispose();
+    statusNotifier.dispose();
     super.dispose();
   }
 
-  void _onBackgroundImageChanged() => notifyListeners();
+  void _onBackgroundImageChanged() {
+    _decorationCacheKey = null;
+    notifyListeners();
+  }
+
+  static bool _sameGridData(ClasstableSnapshot a, ClasstableSnapshot b) {
+    return identical(a.classTableData, b.classTableData) &&
+        listEquals(a.subjects, b.subjects) &&
+        listEquals(a.experiments, b.experiments) &&
+        listEquals(a.customClasses, b.customClasses) &&
+        a.weekOffset == b.weekOffset &&
+        a.hasExamArrangement == b.hasExamArrangement &&
+        a.hasExperimentArrangement == b.hasExperimentArrangement;
+  }
 
   void _onSnapshot() {
-    _snapshot = _source.snapshot.value;
+    final ClasstableSnapshot previous = _snapshot;
+    final ClasstableSnapshot next = _source.snapshot.value;
+    _snapshot = next;
+    statusNotifier.value++;
+
+    if (_sameGridData(previous, next)) {
+      return;
+    }
+
     _arrangementCache.clear();
 
     /// A new semester can be shorter than the week the user was looking at.
@@ -167,18 +193,38 @@ class ClasstableWidgetState with ChangeNotifier {
 
   bool get decorated => ClassTableBackgroundStyleConfig.decorated;
 
-  /// The user defined background picture, or null when decoration is off or the file is gone.
-  File? get decorationImage {
-    return ClassTableBackgroundStyleConfig.image(
+  Object? _decorationCacheKey;
+  File? _cachedDecorationImage;
+  String? _cachedDecorationRevision;
+
+  void _resolveDecorationCache() {
+    final Object key = (
+      decorated,
+      supportPath.path,
+      _source.decorationFileName,
+      ClassTableBackgroundStyleConfig.imageChangeRevision.value,
+    );
+    if (_decorationCacheKey == key) return;
+    _decorationCacheKey = key;
+    _cachedDecorationImage = ClassTableBackgroundStyleConfig.image(
       directory: supportPath,
       fileName: _source.decorationFileName,
     );
+    _cachedDecorationRevision = ClassTableBackgroundStyleConfig.imageRevision(
+      _cachedDecorationImage,
+    );
+  }
+
+  /// The user defined background picture, or null when decoration is off or the file is gone.
+  File? get decorationImage {
+    _resolveDecorationCache();
+    return _cachedDecorationImage;
   }
 
   /// Changes whenever the decoration picture is replaced, so the view can re-key its image.
   String? get decorationImageRevision {
-    final image = decorationImage;
-    return ClassTableBackgroundStyleConfig.imageRevision(image);
+    _resolveDecorationCache();
+    return _cachedDecorationRevision;
   }
 
   double get backgroundBlur => ClassTableBackgroundStyleConfig.blur;

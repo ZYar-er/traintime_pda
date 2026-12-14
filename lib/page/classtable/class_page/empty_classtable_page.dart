@@ -29,7 +29,11 @@ class EmptyClassTablePage extends StatelessWidget {
       appBar: AppBar(
         title: Text(context.t.classtable.pageTitle),
         actions: [
-          ClassTableStatusHint(loadingSources: state.loadingSources),
+          ListenableBuilder(
+            listenable: state.statusNotifier,
+            builder: (context, _) =>
+                ClassTableStatusHint(loadingSources: state.loadingSources),
+          ),
           const ClassTableErrorButton(),
         ],
       ),

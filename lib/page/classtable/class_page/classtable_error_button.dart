@@ -87,16 +87,21 @@ class ClassTableErrorButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = ClasstableScope.of(context);
-    final hasError =
-        state.errorWithoutCacheSources.isNotEmpty ||
-        state.errorWithCacheSources.isNotEmpty;
-    if (!hasError) {
-      return const SizedBox.shrink();
-    }
-    return IconButton(
-      onPressed: () => _showDialog(context),
-      icon: const Icon(Icons.error_outline),
-      tooltip: context.t.classtable.errorDialogTitle,
+    return ListenableBuilder(
+      listenable: state.statusNotifier,
+      builder: (context, _) {
+        final hasError =
+            state.errorWithoutCacheSources.isNotEmpty ||
+            state.errorWithCacheSources.isNotEmpty;
+        if (!hasError) {
+          return const SizedBox.shrink();
+        }
+        return IconButton(
+          onPressed: () => _showDialog(context),
+          icon: const Icon(Icons.error_outline),
+          tooltip: context.t.classtable.errorDialogTitle,
+        );
+      },
     );
   }
 }

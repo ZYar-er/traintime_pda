@@ -2,8 +2,9 @@
 // Copyright 2025 Traintime PDA authors.
 // SPDX-License-Identifier: MPL-2.0 OR Apache-2.0
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:watermeter/generated/translations.g.dart';
 import 'package:styled_widget/styled_widget.dart';
 import 'package:watermeter/page/classtable/class_table_view/glass_blur.dart';
@@ -43,46 +44,112 @@ class ClassTableDateRow extends StatefulWidget {
   /// How many weeks the row has headers for.
   final int semesterLength;
 
+  static Object? _lastHeightKey;
+  static double _lastEstimatedHeight = 0;
+
+  /// Estimates the laid-out height of [ClassTableDateRow] before the first layout pass, so
+  /// [ClassTableSheet] can reserve its top clearance on frame 1 without a frame-2 relayout.
+  static double estimateHeight(BuildContext context) {
+    final defaults = DefaultTextStyle.of(context);
+    final bool boldText = MediaQuery.boldTextOf(context);
+    final TextScaler textScaler = MediaQuery.textScalerOf(context);
+    final TextDirection direction = Directionality.of(context);
+    final Locale locale = Localizations.localeOf(context);
+    final String sampleMonth = context.t.classtable.month(month: '12');
+    final String sampleWeekday = getWeekString(context, 0);
+
+    final Object key = (
+      defaults.style,
+      boldText,
+      textScaler,
+      direction,
+      locale,
+      defaults.textHeightBehavior,
+      sampleMonth,
+      sampleWeekday,
+    );
+    if (_lastHeightKey == key && _lastEstimatedHeight > 0) {
+      return _lastEstimatedHeight;
+    }
+
+    final TextStyle labelStyle = defaults.style.copyWith(
+      fontSize: 14,
+      fontWeight: boldText ? FontWeight.bold : defaults.style.fontWeight,
+    );
+
+    double measureHeight(String text) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: labelStyle),
+        textScaler: textScaler,
+        textDirection: direction,
+        locale: locale,
+        textHeightBehavior: defaults.textHeightBehavior,
+      )..layout();
+      final double h = painter.size.height;
+      painter.dispose();
+      return h;
+    }
+
+    final double monthHeight = measureHeight(sampleMonth);
+    final double weekdayHeight = measureHeight(sampleWeekday);
+    final double estimated = 10.0 + math.max(monthHeight, weekdayHeight + 20.0);
+    _lastHeightKey = key;
+    _lastEstimatedHeight = estimated;
+    return estimated;
+  }
+
   @override
   State<ClassTableDateRow> createState() => _ClassTableDateRowState();
 }
 
 class _ClassTableDateRowState extends State<ClassTableDateRow> {
-  /// Everything baked into [_cachedHeadersChild]: the strip is reused only while all of it holds,
-  /// so a week offset, a reloaded semester, a font scale, a theme or a locale change still redraws
-  /// the headers.
+  /// Everything baked into [_weekRowCache]: cached week rows are reused only while all of it
+  /// holds, so a week offset, a reloaded semester, a font scale, a theme, a locale, or a day
+  /// rollover still redraws the headers.
   Object? _cacheKey;
-  Widget? _cachedHeadersChild;
+  final Map<int, Widget> _weekRowCache = {};
 
-  Widget _buildHeadersStrip(BuildContext context, double maxWidth) {
+  void _ensureCacheValid(
+    BuildContext context,
+    double maxWidth,
+    DateTime today,
+  ) {
     final Object key = (
       maxWidth,
       widget.semesterLength,
       widget.timeColumnWidth,
       widget.firstDayOfWeek(0),
       Theme.of(context).colorScheme.onSurface,
+      Theme.of(context).colorScheme.primary,
+      Theme.of(context).colorScheme.onPrimary,
       Localizations.localeOf(context),
+      MediaQuery.textScalerOf(context),
+      today.year,
+      today.month,
+      today.day,
     );
-    if (_cacheKey == key && _cachedHeadersChild != null) {
-      return _cachedHeadersChild!;
+    if (_cacheKey != key) {
+      _cacheKey = key;
+      _weekRowCache.clear();
     }
-    _cacheKey = key;
-    final double dayWidth = (maxWidth - widget.timeColumnWidth) / 7;
+  }
 
-    _cachedHeadersChild = RepaintBoundary(
-      child: _HorizontalStrip(
-        child: Row(
-          children: List.generate(
-            widget.semesterLength,
-            (index) => SizedBox(
-              width: maxWidth,
-              child: _weekRow(context, index, dayWidth),
-            ),
-          ),
+  Widget _cachedWeekRow(
+    BuildContext context,
+    int weekIndex,
+    double maxWidth,
+    double dayWidth,
+    DateTime today,
+  ) {
+    return _weekRowCache.putIfAbsent(
+      weekIndex,
+      () => RepaintBoundary(
+        child: SizedBox(
+          width: maxWidth,
+          child: _weekRow(context, weekIndex, dayWidth, today),
         ),
       ),
     );
-    return _cachedHeadersChild!;
   }
 
   @override
@@ -141,33 +208,80 @@ class _ClassTableDateRowState extends State<ClassTableDateRow> {
         );
 
   Widget _buildHeadersWithWidth(BuildContext context, double maxWidth) {
+    final double dayWidth = (maxWidth - widget.timeColumnWidth) / 7;
     if (widget.pageControl == null) {
-      final double dayWidth = (maxWidth - widget.timeColumnWidth) / 7;
-      return _weekRow(context, widget.index, dayWidth);
+      final DateTime now = DateTime.now();
+      final DateTime today = DateTime(now.year, now.month, now.day);
+      return _weekRow(context, widget.index, dayWidth, today);
     }
 
     final PageController pages = widget.pageControl!;
     return ClipRect(
       child: AnimatedBuilder(
         animation: pages,
-        child: _buildHeadersStrip(context, maxWidth),
-        builder: (context, child) {
-          final double page =
-              pages.hasClients &&
+        builder: (context, _) {
+          final DateTime now = DateTime.now();
+          final DateTime today = DateTime(now.year, now.month, now.day);
+          _ensureCacheValid(context, maxWidth, today);
+          if (widget.semesterLength <= 0) {
+            return const SizedBox.shrink();
+          }
+          final int maxWeekIndex = math.max(0, widget.semesterLength - 1);
+          final double rawPage =
+              pages.positions.length == 1 &&
                   pages.position.hasPixels &&
                   pages.position.hasViewportDimension &&
                   pages.position.viewportDimension > 0
               ? pages.position.pixels / pages.position.viewportDimension
               : widget.index.toDouble();
-          final double offset = page * maxWidth;
-          return Transform.translate(offset: Offset(-offset, 0), child: child);
+          final double clampedPage = rawPage.clamp(
+            0.0,
+            maxWeekIndex.toDouble(),
+          );
+          final int leftWeek = clampedPage.floor();
+          final double fraction = clampedPage - leftWeek;
+          final bool showRight =
+              fraction > 0.0001 && leftWeek + 1 < widget.semesterLength;
+
+          return Stack(
+            children: [
+              Transform.translate(
+                key: ValueKey<int>(leftWeek),
+                offset: Offset(-fraction * maxWidth, 0),
+                child: _cachedWeekRow(
+                  context,
+                  leftWeek,
+                  maxWidth,
+                  dayWidth,
+                  today,
+                ),
+              ),
+              if (showRight)
+                Transform.translate(
+                  key: ValueKey<int>(leftWeek + 1),
+                  offset: Offset((1.0 - fraction) * maxWidth, 0),
+                  child: _cachedWeekRow(
+                    context,
+                    leftWeek + 1,
+                    maxWidth,
+                    dayWidth,
+                    today,
+                  ),
+                ),
+            ],
+          );
         },
       ),
     );
   }
 
   /// One week: the month of its first day and the seven day headers.
-  Widget _weekRow(BuildContext context, int weekIndex, double dayWidth) {
+  Widget _weekRow(
+    BuildContext context,
+    int weekIndex,
+    double dayWidth,
+    DateTime today,
+  ) {
     final DateTime firstDay = widget.firstDayOfWeek(weekIndex);
     final List<DateTime> dateList = List.generate(
       7,
@@ -186,7 +300,11 @@ class _ClassTableDateRowState extends State<ClassTableDateRow> {
         ).center().constrained(width: widget.timeColumnWidth),
         ...List.generate(
           7,
-          (index) => WeekInfomation(time: dateList[index], width: dayWidth),
+          (index) => WeekInfomation(
+            time: dateList[index],
+            width: dayWidth,
+            today: today,
+          ),
         ),
       ],
     );
@@ -197,12 +315,18 @@ class _ClassTableDateRowState extends State<ClassTableDateRow> {
 class WeekInfomation extends StatelessWidget {
   final DateTime time;
   final double width;
-  const WeekInfomation({super.key, required this.time, required this.width});
+  final DateTime? today;
+  const WeekInfomation({
+    super.key,
+    required this.time,
+    required this.width,
+    this.today,
+  });
 
   @override
   Widget build(BuildContext context) {
-    bool isToday =
-        (time.month == DateTime.now().month && time.day == DateTime.now().day);
+    final DateTime now = today ?? DateTime.now();
+    bool isToday = (time.month == now.month && time.day == now.day);
     return SizedBox(
       width: width,
       child: Column(
@@ -253,51 +377,4 @@ class _HeaderClip extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(covariant CustomClipper<Rect> oldClipper) => false;
-}
-
-/// Allows its child to lay out with unconstrained width horizontally (preventing RenderFlex overflow),
-/// while reporting the parent's width constraint and the child's measured height.
-class _HorizontalStrip extends SingleChildRenderObjectWidget {
-  const _HorizontalStrip({super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderHorizontalStrip();
-}
-
-class _RenderHorizontalStrip extends RenderProxyBox {
-  @override
-  Size computeDryLayout(BoxConstraints constraints) {
-    if (child == null) {
-      return constraints.smallest;
-    }
-    final childConstraints = BoxConstraints(
-      minWidth: 0,
-      maxWidth: double.infinity,
-      minHeight: constraints.minHeight,
-      maxHeight: constraints.maxHeight,
-    );
-    final childSize = child!.getDryLayout(childConstraints);
-    return constraints.constrain(Size(constraints.maxWidth, childSize.height));
-  }
-
-  @override
-  void performLayout() {
-    if (child == null) {
-      size = constraints.smallest;
-      return;
-    }
-    child!.layout(
-      BoxConstraints(
-        minWidth: 0,
-        maxWidth: double.infinity,
-        minHeight: constraints.minHeight,
-        maxHeight: constraints.maxHeight,
-      ),
-      parentUsesSize: true,
-    );
-    size = constraints.constrain(
-      Size(constraints.maxWidth, child!.size.height),
-    );
-  }
 }
