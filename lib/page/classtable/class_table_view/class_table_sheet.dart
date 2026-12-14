@@ -3,6 +3,9 @@
 
 // The class table sheet: the static time line and date row, plus the week pages.
 
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:watermeter/page/classtable/class_table_view/class_table_time_column_layout.dart';
 import 'package:watermeter/page/classtable/class_table_view/class_table_time_line.dart';
@@ -63,6 +66,9 @@ class ClassTableSheet extends StatefulWidget {
 
 class _ClassTableSheetState extends State<ClassTableSheet> {
   final ScrollController _verticalControl = ScrollController();
+  final ClassTablePageDragTracker _dragTracker = ClassTablePageDragTracker();
+  late final ClassTablePageScrollPhysics _pagePhysics =
+      ClassTablePageScrollPhysics(tracker: _dragTracker);
 
   /// The floating date row, measured so the sheet can reserve its height and indicator clearance.
   ///
@@ -227,9 +233,7 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
               top: 0,
               child: NotificationListener<SizeChangedLayoutNotification>(
                 onNotification: (_) {
-                  WidgetsBinding.instance.addPostFrameCallback(
-                    _measureDateRow,
-                  );
+                  WidgetsBinding.instance.addPostFrameCallback(_measureDateRow);
                   return false;
                 },
                 child: SizeChangedLayoutNotifier(
@@ -276,61 +280,126 @@ class _ClassTableSheetState extends State<ClassTableSheet> {
         maxWidth: maxWidth,
       );
     }
-    return PageView.builder(
-      controller: control,
-      physics: const ClassTablePageScrollPhysics(),
-      onPageChanged: widget.onPageChanged,
-      itemCount: widget.semesterLength,
-      itemBuilder: (context, index) => ClassTableView(
-        index: index,
-        timeColumnWidth: timeColumnWidth,
-        blockUnit: blockUnit,
-        maxWidth: maxWidth,
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth == 0 &&
+            notification.metrics.axis == Axis.horizontal &&
+            notification.metrics.viewportDimension > 0) {
+          final double page =
+              notification.metrics.pixels /
+              notification.metrics.viewportDimension;
+          if (notification is ScrollStartNotification &&
+              notification.dragDetails != null) {
+            _dragTracker.dragStarted(page);
+          } else if (notification is ScrollEndNotification) {
+            _dragTracker.scrollEndedAt(page);
+          }
+        }
+        return false;
+      },
+      child: PageView.builder(
+        controller: control,
+        // ClassTablePageScrollPhysics handles page snapping itself; PageView's default
+        // pageSnapping: true would prepend a stock PageScrollPhysics that shadows its
+        // createBallisticSimulation.
+        pageSnapping: false,
+        physics: _pagePhysics,
+        onPageChanged: widget.onPageChanged,
+        itemCount: widget.semesterLength,
+        itemBuilder: (context, index) => ClassTableView(
+          index: index,
+          timeColumnWidth: timeColumnWidth,
+          blockUnit: blockUnit,
+          maxWidth: maxWidth,
+        ),
       ),
     );
   }
 }
 
+/// Tracks where a horizontal page drag started and which page an in-flight ballistic settle is
+/// heading toward, so consecutive flings advance from the in-flight target page instead of getting
+/// cancelled by a static per-page fraction check.
+class ClassTablePageDragTracker {
+  double? dragStartPage;
+  int? anchorPage;
+  int? lastSettleTarget;
+
+  void dragStarted(double page) {
+    dragStartPage = page;
+    final int? target = lastSettleTarget;
+    // Grabbing a page while it is still settling (< 1 page away from its target) counts as
+    // starting from that target page so rapid consecutive flicks keep advancing.
+    anchorPage = (target != null && (target - page).abs() < 1.0)
+        ? target
+        : page.round();
+  }
+
+  /// Clears transient per-drag fields once ballistic simulation reads them.
+  (double? dragStartPage, int? anchorPage) consumeDrag() {
+    final result = (dragStartPage, anchorPage);
+    dragStartPage = null;
+    anchorPage = null;
+    return result;
+  }
+
+  /// Clears [lastSettleTarget] only when scrolling has genuinely come to rest on a whole page.
+  ///
+  /// Do NOT clear unconditionally on every [ScrollEndNotification], because touching down during
+  /// a [BallisticScrollActivity] transitions through [HoldScrollActivity] (`isScrolling == false`),
+  /// which dispatches a [ScrollEndNotification] at a fractional page offset right before the new
+  /// drag's [ScrollStartNotification].
+  void scrollEndedAt(double page) {
+    if ((page - page.round()).abs() <= 0.001) {
+      dragStartPage = null;
+      anchorPage = null;
+      lastSettleTarget = null;
+    }
+  }
+}
+
+/// Computes the target week page index for [ClassTablePageScrollPhysics].
+@visibleForTesting
+int classTablePageTarget({
+  required double page,
+  required double velocity,
+  required double minFlingVelocity,
+  double? dragStartPage,
+  int? anchorPage,
+}) {
+  final int anchor = anchorPage ?? page.round();
+  final double net = page - (dragStartPage ?? anchor.toDouble());
+  if (velocity > minFlingVelocity) {
+    if (net < 0) return anchor;
+    return math.max(anchor + 1, page.ceil());
+  }
+  if (velocity < -minFlingVelocity) {
+    if (net > 0) return anchor;
+    return math.min(anchor - 1, page.floor());
+  }
+  return page.round();
+}
+
 /// Custom scroll physics for week page swiping in the class table.
 ///
-/// Reduces accidental page flips caused by slight diagonal drags or tiny release flings
-/// when scrolling vertically.
-///
-/// - For a quick flick to turn pages, the user must exceed a deliberate velocity threshold
-///   ([_kMinFlingVelocity]) AND have moved at least [_kMinDragFractionForFling] of the page in
-///   that direction.
-/// - For a slow drag without a quick flick, the page must be dragged past
-///   [_kSlowDragCommitThreshold] (the midpoint) in either direction to settle onto the
-///   neighbouring page, otherwise it springs back.
+/// Judges a fling by velocity direction from the grabbed [anchorPage] (allowing rapid consecutive
+/// flicks mid-settle while cancelling if dragged back against the flick direction), and settles
+/// slow drags onto the nearest page past the midpoint using Flutter's default page spring.
 class ClassTablePageScrollPhysics extends PageScrollPhysics {
-  const ClassTablePageScrollPhysics({super.parent});
+  const ClassTablePageScrollPhysics({this.tracker, super.parent});
+
+  final ClassTablePageDragTracker? tracker;
 
   @override
   ClassTablePageScrollPhysics applyTo(ScrollPhysics? ancestor) {
-    return ClassTablePageScrollPhysics(parent: buildParent(ancestor));
+    return ClassTablePageScrollPhysics(
+      tracker: tracker,
+      parent: buildParent(ancestor),
+    );
   }
 
-  /// Minimum fling velocity in logical pixels/second required to flip page
-  /// with a short swipe.
-  static const double _kMinFlingVelocity = 400.0;
-
-  /// Minimum fraction of page width dragged before a flick is allowed to flip pages.
-  static const double _kMinDragFractionForFling = 0.20;
-
-  /// Fraction of page width dragged required to commit to flipping page during slow dragging.
-  ///
-  /// The physics only sees where the pages are, not which page the drag started on, so this is the
-  /// point where the drag lands on the nearer page. Only 0.5 is symmetric: any other value would
-  /// make one direction need more than this and the other direction less (at 0.6, forward needed
-  /// 60% while backward flipped at 40%).
-  static const double _kSlowDragCommitThreshold = 0.5;
-
-  @override
-  SpringDescription get spring => SpringDescription.withDampingRatio(
-    mass: 0.8,
-    stiffness: 120.0,
-    ratio: 1.2,
-  );
+  /// Minimum fling velocity in logical pixels/second required to flip page.
+  static const double flingVelocityThreshold = 250.0;
 
   @override
   Simulation? createBallisticSimulation(
@@ -347,32 +416,24 @@ class ClassTablePageScrollPhysics extends PageScrollPhysics {
     }
 
     final double page = position.pixels / position.viewportDimension;
-    final int pageFloor = page.floor();
-    final double fraction = page - pageFloor;
-
-    final int targetPage;
-    if (velocity > _kMinFlingVelocity) {
-      targetPage = fraction >= _kMinDragFractionForFling
-          ? pageFloor + 1
-          : pageFloor;
-    } else if (velocity < -_kMinFlingVelocity) {
-      targetPage = fraction <= (1.0 - _kMinDragFractionForFling)
-          ? pageFloor
-          : pageFloor + 1;
-    } else {
-      // Slow drag: settle onto whichever page is more than half in view, in either direction.
-      targetPage = fraction >= _kSlowDragCommitThreshold
-          ? pageFloor + 1
-          : pageFloor;
-    }
-
-    final Tolerance tolerance = toleranceFor(position);
-    final double targetPixels = (targetPage * position.viewportDimension).clamp(
-      position.minScrollExtent,
-      position.maxScrollExtent,
+    final (double? dragStart, int? anchor) =
+        tracker?.consumeDrag() ?? (null, null);
+    final int rawTargetPage = classTablePageTarget(
+      page: page,
+      velocity: velocity,
+      minFlingVelocity: flingVelocityThreshold,
+      dragStartPage: dragStart,
+      anchorPage: anchor,
     );
 
-    if (targetPixels != position.pixels) {
+    final Tolerance tolerance = toleranceFor(position);
+    final double targetPixels = (rawTargetPage * position.viewportDimension)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+
+    if ((targetPixels - position.pixels).abs() > precisionErrorTolerance) {
+      tracker?.lastSettleTarget = (targetPixels / position.viewportDimension)
+          .round();
       return ScrollSpringSimulation(
         spring,
         position.pixels,
@@ -381,6 +442,7 @@ class ClassTablePageScrollPhysics extends PageScrollPhysics {
         tolerance: tolerance,
       );
     }
+    tracker?.lastSettleTarget = null;
     return null;
   }
 }
@@ -420,7 +482,7 @@ class _ClassTableScrollBehavior extends MaterialScrollBehavior {
 ///
 /// Hidden while the week page moves or rests on another week. It appears only once the current
 /// week page has settled.
-class _CurrentTimeIndicatorLayer extends StatelessWidget {
+class _CurrentTimeIndicatorLayer extends StatefulWidget {
   static const Duration _fadeDuration = Duration(milliseconds: 100);
 
   const _CurrentTimeIndicatorLayer({
@@ -438,10 +500,127 @@ class _CurrentTimeIndicatorLayer extends StatelessWidget {
   final double maxWidth;
 
   @override
-  Widget build(BuildContext context) {
-    final ClasstableWidgetState controllers = ClasstableScope.of(context);
+  State<_CurrentTimeIndicatorLayer> createState() =>
+      _CurrentTimeIndicatorLayerState();
+}
 
-    if (pageControl == null) {
+class _CurrentTimeIndicatorLayerState
+    extends State<_CurrentTimeIndicatorLayer> {
+  ClasstableWidgetState? _controllers;
+  ValueListenable<bool>? _scrollingNotifier;
+  bool _settled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.pageControl?.addListener(_onPageTick);
+    if (widget.pageControl != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _onPageTick();
+        }
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CurrentTimeIndicatorLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pageControl != widget.pageControl) {
+      oldWidget.pageControl?.removeListener(_onPageTick);
+      _detachScrollingNotifier();
+      widget.pageControl?.addListener(_onPageTick);
+      _syncPositionListener();
+      _settled = _computeSettled();
+      if (widget.pageControl != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _onPageTick();
+          }
+        });
+      }
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ClasstableWidgetState nextControllers = ClasstableScope.of(context);
+    if (_controllers?.now != nextControllers.now) {
+      _controllers?.now.removeListener(_onNowTick);
+      nextControllers.now.addListener(_onNowTick);
+    }
+    _controllers = nextControllers;
+    _syncPositionListener();
+    _settled = _computeSettled();
+  }
+
+  @override
+  void dispose() {
+    widget.pageControl?.removeListener(_onPageTick);
+    _detachScrollingNotifier();
+    _controllers?.now.removeListener(_onNowTick);
+    super.dispose();
+  }
+
+  void _detachScrollingNotifier() {
+    _scrollingNotifier?.removeListener(_onPageTick);
+    _scrollingNotifier = null;
+  }
+
+  void _syncPositionListener() {
+    final PageController? pages = widget.pageControl;
+    final ValueListenable<bool>? nextNotifier =
+        (pages != null && pages.positions.length == 1)
+        ? pages.position.isScrollingNotifier
+        : null;
+    if (_scrollingNotifier != nextNotifier) {
+      _scrollingNotifier?.removeListener(_onPageTick);
+      _scrollingNotifier = nextNotifier;
+      _scrollingNotifier?.addListener(_onPageTick);
+    }
+  }
+
+  bool _computeSettled() {
+    final PageController? pages = widget.pageControl;
+    final ClasstableWidgetState? controllers = _controllers;
+    if (pages == null || controllers == null || pages.positions.length != 1) {
+      return false;
+    }
+    final ScrollPosition pos = pages.position;
+    if (!pos.hasPixels ||
+        !pos.hasViewportDimension ||
+        pos.viewportDimension <= 0) {
+      return false;
+    }
+    if (pos.isScrollingNotifier.value) {
+      return false;
+    }
+    final double page = pos.pixels / pos.viewportDimension;
+    return (page - controllers.currentWeek).abs() <= 0.001;
+  }
+
+  void _onPageTick() {
+    if (!mounted) return;
+    _syncPositionListener();
+    final bool nextSettled = _computeSettled();
+    if (nextSettled != _settled) {
+      setState(() => _settled = nextSettled);
+    }
+  }
+
+  void _onNowTick() {
+    if (!mounted) return;
+    _settled = _computeSettled();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ClasstableWidgetState controllers =
+        _controllers ?? ClasstableScope.of(context);
+
+    if (widget.pageControl == null) {
       return ListenableBuilder(
         listenable: controllers.now,
         builder: (context, _) {
@@ -452,48 +631,32 @@ class _CurrentTimeIndicatorLayer extends StatelessWidget {
             currentWeek: currentWeek,
           );
           if (indicator == null) return const SizedBox.shrink();
-          return _fadeIndicator(indicator, visible: singleIndex == currentWeek);
+          return _fadeIndicator(
+            indicator,
+            visible: widget.singleIndex == currentWeek,
+          );
         },
       );
     }
 
-    final PageController pages = pageControl!;
-
-    return AnimatedBuilder(
-      animation: Listenable.merge([
-        pages,
-        controllers.now,
-        if (pages.hasClients) pages.position.isScrollingNotifier,
-      ]),
-      builder: (context, _) {
-        final int currentWeek = controllers.currentWeek;
-        final double? page = pages.hasClients && pages.position.hasPixels
-            ? pages.page
-            : null;
-        final bool isCurrentWeekSettled =
-            page != null &&
-            !pages.position.isScrollingNotifier.value &&
-            (page - currentWeek).abs() <= 0.001;
-
-        final Positioned? indicator = _buildIndicator(
-          context: context,
-          controllers: controllers,
-          currentWeek: currentWeek,
-        );
-
-        if (indicator == null) {
-          return const SizedBox.shrink();
-        }
-
-        return _fadeIndicator(indicator, visible: isCurrentWeekSettled);
-      },
+    final int currentWeek = controllers.currentWeek;
+    final Positioned? indicator = _buildIndicator(
+      context: context,
+      controllers: controllers,
+      currentWeek: currentWeek,
     );
+
+    if (indicator == null) {
+      return const SizedBox.shrink();
+    }
+
+    return _fadeIndicator(indicator, visible: _settled);
   }
 
   Widget _fadeIndicator(Positioned indicator, {required bool visible}) {
     return AnimatedOpacity(
       opacity: visible ? 1 : 0,
-      duration: _fadeDuration,
+      duration: _CurrentTimeIndicatorLayer._fadeDuration,
       child: IgnorePointer(
         child: Stack(clipBehavior: Clip.none, children: [indicator]),
       ),
@@ -513,11 +676,11 @@ class _CurrentTimeIndicatorLayer extends StatelessWidget {
       context: context,
       now: controllers.currentTime,
       weekStart: weekStart,
-      leftRow: timeColumnWidth,
-      blockWidth: (maxWidth - timeColumnWidth) / 7,
+      leftRow: widget.timeColumnWidth,
+      blockWidth: (widget.maxWidth - widget.timeColumnWidth) / 7,
 
       /// The first period starts at the top of the grid, matching the class cards and time labels.
-      blockHeight: (double count) => count * blockUnit,
+      blockHeight: (double count) => count * widget.blockUnit,
     );
   }
 }
