@@ -35,6 +35,27 @@ runs:
       shell: bash
       run: |
         git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+        rev=$(git -C .flutter rev-parse HEAD)
+        tag=$(git -C .flutter ls-remote --tags origin | awk -v rev="$rev" '
+          $1 == rev {
+            ref = $2
+            sub(/^refs\/tags\//, "", ref)
+            if (length(ref) > 3 && substr(ref, length(ref) - 2) == "^{}") {
+              ref = substr(ref, 1, length(ref) - 3)
+            }
+            if (ref ~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+\.[0-9]+\.pre)?$/) {
+              print ref
+              exit
+            }
+          }
+        ')
+        if [ -n "$tag" ]; then
+          git -C .flutter fetch --depth 1 origin "refs/tags/${tag}:refs/tags/${tag}"
+        elif [ -f "$(git -C .flutter rev-parse --git-dir)/shallow" ]; then
+          git -C .flutter fetch --unshallow --tags
+        else
+          git -C .flutter fetch --tags
+        fi
 
     - name: Cache Pub dependencies
       id: cache-pub
