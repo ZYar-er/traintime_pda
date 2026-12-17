@@ -11,16 +11,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Install Flutter
-        run: |
-          git submodule update --init --recursive
-
-      - name: Prepare Flutter Dependencies
-        run: |
-          .flutter/bin/flutter config --no-analytics
-          .flutter/bin/flutter pub get
+      - name: Setup Flutter
+        uses: ./.github/actions/setup_flutter
+        with:
+          target: macos
 
       - name: Build for macOS
         run: |
@@ -62,13 +58,14 @@ jobs:
           ls -lh "${DMG_PATH}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Watermeter_macOS
           path: build/app/watermeter-macos-release.dmg
 
       - name: Release
-        uses: softprops/action-gh-release@v1
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
         with:
           files: build/app/watermeter-macos-release.dmg
           prerelease: false

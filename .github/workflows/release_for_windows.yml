@@ -6,13 +6,16 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 jobs:
- build_windows:
-   runs-on: windows-latest
-   steps:
-      - uses: actions/checkout@v4
-      - name: Install Flutter
-        run: |
-          git submodule update --init --recursive
+  build_windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Flutter
+        uses: ./.github/actions/setup_flutter
+        with:
+          target: windows
 
       - name: Build for Windows
         run: |
@@ -23,15 +26,16 @@ jobs:
         working-directory: build\windows\x64\runner\Release
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Watermeter_Windows
           path: build/app/watermeter-windows-release-amd64.zip
-     
+
       - name: Release
-        uses: softprops/action-gh-release@v1
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
         with:
           files: build/app/watermeter-windows-release-amd64.zip
           prerelease: false
-          tag_name: ${{ github.event.inputs.tag_name }}
+          tag_name: ${{ github.ref_name }}
           token: ${{ secrets.RELEASE_TOKEN }}

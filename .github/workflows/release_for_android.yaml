@@ -14,47 +14,71 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v3
+      - name: Setup Java
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Install Flutter
-        run: |
-          java -version
-          git submodule update --init --recursive
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      - name: Prepare Flutter Dependencies
-        run: |
-          .flutter/bin/flutter config --no-analytics
-          .flutter/bin/flutter pub get
+      - name: Setup Flutter
+        uses: ./.github/actions/setup_flutter
+        with:
+          target: android
 
       - name: Remove build id
         run: |
-          sed -i -e 's/-Wl,/-Wl,--build-id=none,/' ~/.pub-cache/hosted/pub.dev/jni-*/src/CMakeLists.txt
-          sed -i -e 's/-Wl,/-Wl,--build-id=none,/' ~/.pub-cache/hosted/pub.dev/flutter_zxing-*/src/CMakeLists.txt
+          for f in ~/.pub-cache/hosted/pub.dev/jni-*/src/CMakeLists.txt ~/.pub-cache/hosted/pub.dev/flutter_zxing-*/src/CMakeLists.txt; do
+            if [ -f "$f" ] && ! grep -q -- '--build-id=none' "$f"; then
+              sed -i -e 's/-Wl,/-Wl,--build-id=none,/' "$f"
+            fi
+          done
 
       - name: Signing APK
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo keyPassword=\${{ secrets.SIGNING_PASSWORD }} > ${{env.PROPERTIES_PATH}}
-          echo storePassword=\${{ secrets.SIGNING_PASSWORD }} >> ${{env.PROPERTIES_PATH}}
-          echo keyAlias=\${{ secrets.SIGNING_ALIAS }} >> ${{env.PROPERTIES_PATH}}
-          echo storeFile=key.jks >> ${{env.PROPERTIES_PATH}}
-          echo "${{ secrets.SIGNING_KEY }}" | base64 --decode > android/app/key.jks
+          if [ -n "$SIGNING_KEY" ]; then
+            {
+              printf 'keyPassword=%s\n' "$SIGNING_PASSWORD"
+              printf 'storePassword=%s\n' "$SIGNING_PASSWORD"
+              printf 'keyAlias=%s\n' "$SIGNING_ALIAS"
+              printf 'storeFile=key.jks\n'
+            } > "${PROPERTIES_PATH}"
+            printf '%s' "$SIGNING_KEY" | base64 --decode > android/app/key.jks
+          else
+            echo "SIGNING_KEY not configured, falling back to debug signing config."
+          fi
 
       - name: Build APK
         run: |
           .flutter/bin/flutter build apk --split-per-abi
 
-      - name: Release
-        uses: softprops/action-gh-release@v1
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
         with:
-          files: >
-            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk,
-            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk,
+          name: Watermeter_Android
+          path: |
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            build/app/outputs/flutter-apk/app-x86_64-release.apk
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             build/app/outputs/flutter-apk/app-x86_64-release.apk
           prerelease: false
-          tag_name: ${{ github.event.inputs.tag_name }}
+          tag_name: ${{ github.ref_name }}
           token: ${{ secrets.RELEASE_TOKEN }}
